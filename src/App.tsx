@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { createClient } from "@supabase/supabase-js";
 
 const supabase = createClient(
@@ -6,22 +6,21 @@ const supabase = createClient(
   "sb_publishable__nwisYCXveyVzckl5Gyr1w_FQnCxjlP"
 );
 
-function getTypeLabel(type: string) {
-  if (type === "partner_income") return "Încasări Parteneriate";
-  if (type === "direct_income") return "Încasări Directe";
-  if (type === "expense") return "Cheltuieli";
-  return type;
-}
-
 export default function App() {
-  const [transactions, setTransactions] = useState<any[]>([]);
-  const [amount, setAmount] = useState("");
-  const [description, setDescription] = useState("");
-  const [period, setPeriod] = useState("week");
   const [user, setUser] = useState<any>(null);
+  const [profile, setProfile] = useState<any>(null);
+  const [loading, setLoading] = useState(true);
+  const [message, setMessage] = useState("");
+
+  const [profiles, setProfiles] = useState<any[]>([]);
+  const [workplaces, setWorkplaces] = useState<any[]>([]);
+  const [userWorkplaces, setUserWorkplaces] = useState<any[]>([]);
+
+  const [selectedUserId, setSelectedUserId] = useState("");
+  const [selectedWorkplaceId, setSelectedWorkplaceId] = useState("");
 
   useEffect(() => {
-    checkUser();
+    init();
 
     const {
       data: { subscription },
@@ -30,25 +29,103 @@ export default function App() {
       setUser(currentUser);
 
       if (currentUser) {
-        await loadData();
+        await loadProfile(currentUser.id);
       } else {
-        setTransactions([]);
+        setProfile(null);
+        setProfiles([]);
+        setWorkplaces([]);
+        setUserWorkplaces([]);
       }
+
+      setLoading(false);
     });
 
-    return () => {
-      subscription.unsubscribe();
-    };
+    return () => subscription.unsubscribe();
   }, []);
 
-  async function checkUser() {
-    const { data } = await supabase.auth.getSession();
-    const currentUser = data.session?.user || null;
+  useEffect(() => {
+    if (profile?.is_admin) {
+      loadAdminData();
+    }
+  }, [profile]);
+
+  async function init() {
+    setLoading(true);
+
+    const {
+      data: { session },
+    } = await supabase.auth.getSession();
+
+    const currentUser = session?.user || null;
     setUser(currentUser);
 
     if (currentUser) {
-      loadData();
+      await loadProfile(currentUser.id);
     }
+
+    setLoading(false);
+  }
+
+  async function loadProfile(userId: string) {
+    const { data, error } = await supabase
+      .from("profiles")
+      .select("*")
+      .eq("id", userId)
+      .single();
+
+    if (error) {
+      console.error("Eroare loadProfile:", error);
+      setMessage("Nu s-a putut încărca profilul.");
+      return;
+    }
+
+    setProfile(data);
+  }
+
+  async function loadAdminData() {
+    const [
+      { data: profilesData, error: profilesError },
+      { data: workplacesData, error: workplacesError },
+      { data: userWorkplacesData, error: userWorkplacesError },
+    ] = await Promise.all([
+      supabase.from("profiles").select("*").order("email"),
+      supabase.from("workplaces").select("*").order("name"),
+      supabase
+        .from("user_workplaces")
+        .select(`
+          id,
+          user_id,
+          workplace_id,
+          created_at,
+          profile:profiles!user_workplaces_user_id_fkey (
+            id,
+            email,
+            full_name,
+            is_admin
+          ),
+          workplace:workplaces!user_workplaces_workplace_id_fkey (
+            id,
+            name
+          )
+        `)
+        .order("created_at", { ascending: false }),
+    ]);
+
+    if (profilesError) {
+      console.error("Eroare profiles:", profilesError);
+    }
+
+    if (workplacesError) {
+      console.error("Eroare workplaces:", workplacesError);
+    }
+
+    if (userWorkplacesError) {
+      console.error("Eroare user_workplaces:", userWorkplacesError);
+    }
+
+    setProfiles(profilesData || []);
+    setWorkplaces(workplacesData || []);
+    setUserWorkplaces(userWorkplacesData || []);
   }
 
   async function signInWithGoogle() {
@@ -60,88 +137,86 @@ export default function App() {
   async function signOut() {
     await supabase.auth.signOut();
     setUser(null);
-    setTransactions([]);
+    setProfile(null);
+    setProfiles([]);
+    setWorkplaces([]);
+    setUserWorkplaces([]);
   }
 
-  async function loadData() {
-    const { data } = await supabase
-      .from("transactions")
-      .select("*")
-      .order("transaction_date", { ascending: false });
+  async function grantAccess() {
+    setMessage("");
 
-    setTransactions(data || []);
-  }
+    if (!selectedUserId || !selectedWorkplaceId) {
+      setMessage("Selectează userul și punctul de lucru.");
+      return;
+    }
 
-  async function addTransaction(type: string) {
-    if (!amount) return;
-
-    await supabase.from("transactions").insert([
+    const { error } = await supabase.from("user_workplaces").insert([
       {
-        type,
-        amount: Number(amount),
-        description,
-        transaction_date: new Date().toISOString().slice(0, 10),
-        workplace_name: "Service GSM",
+        user_id: selectedUserId,
+        workplace_id: selectedWorkplaceId,
       },
     ]);
 
-    setAmount("");
-    setDescription("");
-    loadData();
-  }
-
-  const filteredTransactions = useMemo(() => {
-    const now = new Date();
-
-    if (period === "all") return transactions;
-
-    if (period === "month") {
-      return transactions.filter((t) => {
-        const d = new Date(t.transaction_date);
-        return (
-          d.getMonth() === now.getMonth() &&
-          d.getFullYear() === now.getFullYear()
-        );
-      });
+    if (error) {
+      console.error("Eroare grantAccess:", error);
+      setMessage("Nu s-a putut acorda accesul. Poate există deja.");
+      return;
     }
 
-    const day = now.getDay();
-    const mondayOffset = day === 0 ? -6 : 1 - day;
+    setMessage("Acces acordat.");
+    setSelectedUserId("");
+    setSelectedWorkplaceId("");
+    await loadAdminData();
+  }
 
-    const startOfWeek = new Date(now);
-    startOfWeek.setDate(now.getDate() + mondayOffset);
-    startOfWeek.setHours(0, 0, 0, 0);
+  async function removeAccess(accessId: string) {
+    setMessage("");
 
-    const endOfWeek = new Date(startOfWeek);
-    endOfWeek.setDate(startOfWeek.getDate() + 7);
+    const { error } = await supabase
+      .from("user_workplaces")
+      .delete()
+      .eq("id", accessId);
 
-    return transactions.filter((t) => {
-      const d = new Date(t.transaction_date);
-      return d >= startOfWeek && d < endOfWeek;
-    });
-  }, [transactions, period]);
+    if (error) {
+      console.error("Eroare removeAccess:", error);
+      setMessage("Nu s-a putut șterge accesul.");
+      return;
+    }
 
-  const summary = useMemo(() => {
-    const partnerTotal = filteredTransactions
-      .filter((t) => t.type === "partner_income")
-      .reduce((sum, t) => sum + Number(t.amount), 0);
+    setMessage("Acces șters.");
+    await loadAdminData();
+  }
 
-    const directTotal = filteredTransactions
-      .filter((t) => t.type === "direct_income")
-      .reduce((sum, t) => sum + Number(t.amount), 0);
+  async function toggleAdmin(userId: string, currentIsAdmin: boolean) {
+    setMessage("");
 
-    const expenseTotal = filteredTransactions
-      .filter((t) => t.type === "expense")
-      .reduce((sum, t) => sum + Number(t.amount), 0);
+    const { error } = await supabase
+      .from("profiles")
+      .update({ is_admin: !currentIsAdmin })
+      .eq("id", userId);
 
-    return {
-      partnerTotal,
-      partner30: partnerTotal * 0.3,
-      partner70: partnerTotal * 0.7,
-      directTotal,
-      expenseTotal,
-    };
-  }, [filteredTransactions]);
+    if (error) {
+      console.error("Eroare toggleAdmin:", error);
+      setMessage("Nu s-a putut modifica rolul.");
+      return;
+    }
+
+    setMessage("Rol actualizat.");
+    await loadAdminData();
+
+    if (user?.id === userId) {
+      await loadProfile(userId);
+    }
+  }
+
+  if (loading) {
+    return (
+      <div style={{ padding: 40, textAlign: "center", fontFamily: "Arial" }}>
+        Se încarcă...
+      </div>
+    );
+  }
 
   if (!user) {
     return (
@@ -166,7 +241,7 @@ export default function App() {
       style={{
         padding: 40,
         fontFamily: "Arial",
-        maxWidth: 900,
+        maxWidth: 1100,
         margin: "0 auto",
       }}
     >
@@ -188,82 +263,157 @@ export default function App() {
         <div>
           <b>Email:</b> {user.email}
         </div>
+        <div>
+          <b>Rol:</b> {profile?.is_admin ? "Admin" : "User"}
+        </div>
       </div>
 
       <button onClick={signOut}>Logout</button>
 
-      <div style={{ marginTop: 20, marginBottom: 20 }}>
-        <label>Perioadă: </label>
-        <select value={period} onChange={(e) => setPeriod(e.target.value)}>
-          <option value="week">Săptămâna curentă</option>
-          <option value="month">Luna curentă</option>
-          <option value="all">Tot</option>
-        </select>
-      </div>
-
-      <h2>Sumar</h2>
-      <p>Încasări Parteneriate: {summary.partnerTotal} lei</p>
-      <p>30% de predat: {summary.partner30} lei</p>
-      <p>70% rămas: {summary.partner70} lei</p>
-      <p>Încasări Directe: {summary.directTotal} lei</p>
-      <p>Cheltuieli: {summary.expenseTotal} lei</p>
-
-      <h2>Adaugă operațiune</h2>
-
-      <input
-        placeholder="Sumă"
-        value={amount}
-        onChange={(e) => setAmount(e.target.value)}
-        style={{ marginRight: 10 }}
-      />
-
-      <input
-        placeholder="Descriere"
-        value={description}
-        onChange={(e) => setDescription(e.target.value)}
-      />
-
-      <div style={{ marginTop: 10 }}>
-        <button onClick={() => addTransaction("direct_income")}>
-          Încasare Directă
-        </button>
-
-        <button
-          onClick={() => addTransaction("partner_income")}
-          style={{ marginLeft: 10 }}
-        >
-          Încasare Parteneriată
-        </button>
-
-        <button
-          onClick={() => addTransaction("expense")}
-          style={{ marginLeft: 10 }}
-        >
-          Cheltuială
-        </button>
-      </div>
-
-      <h2 style={{ marginTop: 30 }}>Ultimele operațiuni</h2>
-
-      {filteredTransactions.map((t) => (
+      {message && (
         <div
-          key={t.id}
           style={{
-            display: "flex",
-            justifyContent: "space-between",
-            borderBottom: "1px solid #eee",
-            padding: "8px 0",
+            marginTop: 20,
+            marginBottom: 20,
+            padding: 10,
+            background: "#fff3cd",
+            border: "1px solid #ffe69c",
+            borderRadius: 6,
           }}
         >
-          <div>
-            <b>{getTypeLabel(t.type)}</b> {t.description}
+          {message}
+        </div>
+      )}
+
+      {profile?.is_admin ? (
+        <>
+          <h2 style={{ marginTop: 30 }}>Administrare useri</h2>
+
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "1fr 1fr",
+              gap: 30,
+              marginTop: 20,
+            }}
+          >
+            <div>
+              <h3>Lista useri</h3>
+
+              {profiles.length === 0 ? (
+                <p>Nu există useri.</p>
+              ) : (
+                profiles.map((p) => (
+                  <div
+                    key={p.id}
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      borderBottom: "1px solid #eee",
+                      padding: "10px 0",
+                      gap: 12,
+                    }}
+                  >
+                    <div>
+                      <div>
+                        <b>{p.full_name || "-"}</b>
+                      </div>
+                      <div>{p.email}</div>
+                      <div>{p.is_admin ? "Admin" : "User"}</div>
+                    </div>
+
+                    <button onClick={() => toggleAdmin(p.id, p.is_admin)}>
+                      {p.is_admin ? "Scoate admin" : "Fă admin"}
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
+
+            <div>
+              <h3>Acordă acces la punct de lucru</h3>
+
+              <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                <select
+                  value={selectedUserId}
+                  onChange={(e) => setSelectedUserId(e.target.value)}
+                >
+                  <option value="">Selectează user</option>
+                  {profiles.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.email}
+                    </option>
+                  ))}
+                </select>
+
+                <select
+                  value={selectedWorkplaceId}
+                  onChange={(e) => setSelectedWorkplaceId(e.target.value)}
+                >
+                  <option value="">Selectează punct de lucru</option>
+                  {workplaces.map((w) => (
+                    <option key={w.id} value={w.id}>
+                      {w.name}
+                    </option>
+                  ))}
+                </select>
+
+                <button onClick={grantAccess}>Acordă acces</button>
+              </div>
+
+              <h3 style={{ marginTop: 30 }}>Accesuri existente</h3>
+
+              {userWorkplaces.length === 0 ? (
+                <p>Nu există accesuri configurate.</p>
+              ) : (
+                userWorkplaces.map((uw) => (
+                  <div
+                    key={uw.id}
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      borderBottom: "1px solid #eee",
+                      padding: "10px 0",
+                      gap: 12,
+                    }}
+                  >
+                    <div>
+                      <div>
+                        <b>{uw.profile?.email}</b>
+                      </div>
+                      <div>{uw.workplace?.name}</div>
+                    </div>
+
+                    <button onClick={() => removeAccess(uw.id)}>Șterge</button>
+                  </div>
+                ))
+              )}
+            </div>
           </div>
 
-          <div>
-            {t.amount} lei | {t.transaction_date}
+          <div style={{ marginTop: 40 }}>
+            <h3>Puncte de lucru existente</h3>
+            {workplaces.map((w) => (
+              <div
+                key={w.id}
+                style={{
+                  borderBottom: "1px solid #eee",
+                  padding: "8px 0",
+                }}
+              >
+                {w.name}
+              </div>
+            ))}
           </div>
+        </>
+      ) : (
+        <div style={{ marginTop: 30 }}>
+          <h2>Nu ai drepturi de administrare</h2>
+          <p>Te-ai autentificat corect, dar acest cont nu este administrator.</p>
         </div>
-      ))}
+      )}
     </div>
   );
 }
