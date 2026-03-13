@@ -22,13 +22,31 @@ export default function App() {
 
   useEffect(() => {
     checkUser();
+
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange(async (_event, session) => {
+      const currentUser = session?.user || null;
+      setUser(currentUser);
+
+      if (currentUser) {
+        await loadData();
+      } else {
+        setTransactions([]);
+      }
+    });
+
+    return () => {
+      subscription.unsubscribe();
+    };
   }, []);
 
   async function checkUser() {
     const { data } = await supabase.auth.getSession();
-    setUser(data.session?.user || null);
+    const currentUser = data.session?.user || null;
+    setUser(currentUser);
 
-    if (data.session) {
+    if (currentUser) {
       loadData();
     }
   }
@@ -42,6 +60,7 @@ export default function App() {
   async function signOut() {
     await supabase.auth.signOut();
     setUser(null);
+    setTransactions([]);
   }
 
   async function loadData() {
@@ -143,12 +162,37 @@ export default function App() {
   }
 
   return (
-    <div style={{ padding: 40, fontFamily: "Arial", maxWidth: 900, margin: "0 auto" }}>
+    <div
+      style={{
+        padding: 40,
+        fontFamily: "Arial",
+        maxWidth: 900,
+        margin: "0 auto",
+      }}
+    >
       <h1>GestiuneBixi</h1>
+
+      <div
+        style={{
+          marginBottom: 16,
+          padding: 12,
+          background: "#f7f7f7",
+          border: "1px solid #ddd",
+          borderRadius: 8,
+        }}
+      >
+        <div>
+          <b>Logat ca:</b>{" "}
+          {user.user_metadata?.full_name || user.email || "Utilizator necunoscut"}
+        </div>
+        <div>
+          <b>Email:</b> {user.email}
+        </div>
+      </div>
 
       <button onClick={signOut}>Logout</button>
 
-      <div style={{ marginBottom: 20 }}>
+      <div style={{ marginTop: 20, marginBottom: 20 }}>
         <label>Perioadă: </label>
         <select value={period} onChange={(e) => setPeriod(e.target.value)}>
           <option value="week">Săptămâna curentă</option>
@@ -170,6 +214,7 @@ export default function App() {
         placeholder="Sumă"
         value={amount}
         onChange={(e) => setAmount(e.target.value)}
+        style={{ marginRight: 10 }}
       />
 
       <input
@@ -183,11 +228,17 @@ export default function App() {
           Încasare Directă
         </button>
 
-        <button onClick={() => addTransaction("partner_income")}>
+        <button
+          onClick={() => addTransaction("partner_income")}
+          style={{ marginLeft: 10 }}
+        >
           Încasare Parteneriată
         </button>
 
-        <button onClick={() => addTransaction("expense")}>
+        <button
+          onClick={() => addTransaction("expense")}
+          style={{ marginLeft: 10 }}
+        >
           Cheltuială
         </button>
       </div>
