@@ -34,8 +34,8 @@ export default function App() {
   const [selectedWorkplaceId, setSelectedWorkplaceId] = useState("");
 
   const isAdmin =
-    (profile?.is_admin === true) ||
-    ((user?.email || "").toLowerCase() === ADMIN_EMAIL.toLowerCase());
+    profile?.is_admin === true ||
+    (user?.email || "").toLowerCase() === ADMIN_EMAIL.toLowerCase();
 
   useEffect(() => {
     init();
@@ -47,15 +47,10 @@ export default function App() {
       setUser(currentUser);
 
       if (currentUser) {
-        await loadProfileSafe(currentUser.id);
-        await loadData();
+        await loadProfile(currentUser.id);
+        await loadTransactions();
       } else {
-        setUser(null);
-        setProfile(null);
-        setTransactions([]);
-        setProfiles([]);
-        setWorkplaces([]);
-        setUserWorkplaces([]);
+        resetAllState();
       }
 
       setLoading(false);
@@ -70,27 +65,45 @@ export default function App() {
     }
   }, [user, isAdmin]);
 
+  function resetAllState() {
+    setUser(null);
+    setProfile(null);
+    setTransactions([]);
+    setProfiles([]);
+    setWorkplaces([]);
+    setUserWorkplaces([]);
+    setSelectedUserId("");
+    setSelectedWorkplaceId("");
+  }
+
   async function init() {
     setLoading(true);
+    setMessage("");
 
     const {
       data: { session },
+      error,
     } = await supabase.auth.getSession();
+
+    if (error) {
+      console.error("getSession error:", error);
+      setMessage("Eroare la citirea sesiunii.");
+      setLoading(false);
+      return;
+    }
 
     const currentUser = session?.user || null;
     setUser(currentUser);
 
     if (currentUser) {
-      await loadProfileSafe(currentUser.id);
-      await loadData();
+      await loadProfile(currentUser.id);
+      await loadTransactions();
     }
 
     setLoading(false);
   }
 
-  async function loadProfileSafe(userId: string) {
-    setMessage("");
-
+  async function loadProfile(userId: string) {
     const { data, error } = await supabase
       .from("profiles")
       .select("*")
@@ -98,59 +111,67 @@ export default function App() {
       .maybeSingle();
 
     if (error) {
-      console.error("loadProfileSafe error:", error);
+      console.error("loadProfile error:", error);
       setProfile(null);
-
-      if ((user?.email || "").toLowerCase() !== ADMIN_EMAIL.toLowerCase()) {
-        setMessage("Nu s-a putut încărca profilul.");
-      }
-
+      setMessage("Nu s-a putut încărca profilul.");
       return;
     }
 
     setProfile(data || null);
   }
 
+  async function loadTransactions() {
+    const { data, error } = await supabase
+      .from("transactions")
+      .select("*")
+      .order("transaction_date", { ascending: false });
+
+    if (error) {
+      console.error("loadTransactions error:", error);
+      setMessage("Nu s-au putut încărca tranzacțiile.");
+      return;
+    }
+
+    setTransactions(data || []);
+  }
+
   async function loadAdminData() {
     setMessage("");
 
-    const [
-      { data: profilesData, error: profilesError },
-      { data: workplacesData, error: workplacesError },
-      { data: userWorkplacesData, error: userWorkplacesError },
-    ] = await Promise.all([
-      supabase.from("profiles").select("*").order("email"),
-      supabase.from("workplaces").select("*").order("name"),
-      supabase
-        .from("user_workplaces")
-        .select(`
-          id,
-          user_id,
-          workplace_id,
-          created_at
-        `)
-        .order("created_at", { ascending: false }),
-    ]);
+    const profilesRes = await supabase
+      .from("profiles")
+      .select("*")
+      .order("email");
 
-    if (profilesError) {
-      console.error("profilesError:", profilesError);
-      setMessage("Nu s-au putut încărca userii.");
+    const workplacesRes = await supabase
+      .from("workplaces")
+      .select("*")
+      .order("name");
+
+    const userWorkplacesRes = await supabase
+      .from("user_workplaces")
+      .select("*")
+      .order("created_at", { ascending: false });
+
+    if (profilesRes.error) {
+      console.error("profiles error:", profilesRes.error);
+      setMessage("Nu s-a putut încărca lista de useri.");
     } else {
-      setProfiles(profilesData || []);
+      setProfiles(profilesRes.data || []);
     }
 
-    if (workplacesError) {
-      console.error("workplacesError:", workplacesError);
+    if (workplacesRes.error) {
+      console.error("workplaces error:", workplacesRes.error);
       setMessage("Nu s-au putut încărca punctele de lucru.");
     } else {
-      setWorkplaces(workplacesData || []);
+      setWorkplaces(workplacesRes.data || []);
     }
 
-    if (userWorkplacesError) {
-      console.error("userWorkplacesError:", userWorkplacesError);
+    if (userWorkplacesRes.error) {
+      console.error("user_workplaces error:", userWorkplacesRes.error);
       setMessage("Nu s-au putut încărca accesurile.");
     } else {
-      setUserWorkplaces(userWorkplacesData || []);
+      setUserWorkplaces(userWorkplacesRes.data || []);
     }
   }
 
@@ -161,32 +182,25 @@ export default function App() {
   }
 
   async function signOut() {
-    await supabase.auth.signOut();
-    setUser(null);
-    setProfile(null);
-    setTransactions([]);
-    setProfiles([]);
-    setWorkplaces([]);
-    setUserWorkplaces([]);
     setMessage("");
-  }
 
-  async function loadData() {
-    const { data, error } = await supabase
-      .from("transactions")
-      .select("*")
-      .order("transaction_date", { ascending: false });
+    const { error } = await supabase.auth.signOut();
 
     if (error) {
-      console.error("loadData error:", error);
+      console.error("signOut error:", error);
+      setMessage("Logout-ul a eșuat.");
       return;
     }
 
-    setTransactions(data || []);
+    resetAllState();
+    window.location.reload();
   }
 
   async function addTransaction(type: string) {
-    if (!amount) return;
+    if (!amount || isNaN(Number(amount))) {
+      setMessage("Introdu o sumă validă.");
+      return;
+    }
 
     const { error } = await supabase.from("transactions").insert([
       {
@@ -206,7 +220,7 @@ export default function App() {
 
     setAmount("");
     setDescription("");
-    await loadData();
+    await loadTransactions();
   }
 
   async function grantAccess() {
@@ -236,13 +250,11 @@ export default function App() {
     await loadAdminData();
   }
 
-  async function removeAccess(accessId: string) {
-    setMessage("");
-
+  async function removeAccess(id: string) {
     const { error } = await supabase
       .from("user_workplaces")
       .delete()
-      .eq("id", accessId);
+      .eq("id", id);
 
     if (error) {
       console.error("removeAccess error:", error);
@@ -254,12 +266,10 @@ export default function App() {
     await loadAdminData();
   }
 
-  async function toggleAdmin(userId: string, currentIsAdmin: boolean) {
-    setMessage("");
-
+  async function toggleAdmin(userId: string, currentValue: boolean) {
     const { error } = await supabase
       .from("profiles")
-      .update({ is_admin: !currentIsAdmin })
+      .update({ is_admin: !currentValue })
       .eq("id", userId);
 
     if (error) {
@@ -272,7 +282,7 @@ export default function App() {
     await loadAdminData();
 
     if (user?.id === userId) {
-      await loadProfileSafe(userId);
+      await loadProfile(userId);
     }
   }
 
@@ -329,16 +339,14 @@ export default function App() {
     };
   }, [filteredTransactions]);
 
-  function getUserLabel(userId: string) {
-    const p = profiles.find((x) => x.id === userId);
-    if (!p) return userId;
-    return p.email || p.full_name || userId;
+  function getUserEmail(userId: string) {
+    const found = profiles.find((p) => p.id === userId);
+    return found?.email || userId;
   }
 
-  function getWorkplaceLabel(workplaceId: string) {
-    const w = workplaces.find((x) => x.id === workplaceId);
-    if (!w) return workplaceId;
-    return w.name;
+  function getWorkplaceName(workplaceId: string) {
+    const found = workplaces.find((w) => w.id === workplaceId);
+    return found?.name || workplaceId;
   }
 
   if (loading) {
@@ -355,11 +363,7 @@ export default function App() {
         <h1>GestiuneBixi</h1>
         <button
           onClick={signInWithGoogle}
-          style={{
-            padding: "12px 20px",
-            fontSize: 16,
-            cursor: "pointer",
-          }}
+          style={{ padding: "12px 20px", fontSize: 16, cursor: "pointer" }}
         >
           Login cu Google
         </button>
@@ -418,7 +422,7 @@ export default function App() {
 
       {isAdmin ? (
         <>
-          <div style={{ marginTop: 30, marginBottom: 20 }}>
+          <div style={{ marginTop: 20, marginBottom: 20 }}>
             <label>Perioadă: </label>
             <select value={period} onChange={(e) => setPeriod(e.target.value)}>
               <option value="week">Săptămâna curentă</option>
@@ -453,14 +457,12 @@ export default function App() {
             <button onClick={() => addTransaction("direct_income")}>
               Încasare Directă
             </button>
-
             <button
               onClick={() => addTransaction("partner_income")}
               style={{ marginLeft: 10 }}
             >
               Încasare Parteneriată
             </button>
-
             <button
               onClick={() => addTransaction("expense")}
               style={{ marginLeft: 10 }}
@@ -484,7 +486,6 @@ export default function App() {
               <div>
                 <b>{getTypeLabel(t.type)}</b> {t.description}
               </div>
-
               <div>
                 {t.amount} lei | {t.transaction_date}
               </div>
@@ -507,7 +508,7 @@ export default function App() {
               <h3>Lista useri</h3>
 
               {profiles.length === 0 ? (
-                <p>Nu există useri sau nu s-au încărcat.</p>
+                <p>Nu există useri.</p>
               ) : (
                 profiles.map((p) => (
                   <div
@@ -522,9 +523,7 @@ export default function App() {
                     }}
                   >
                     <div>
-                      <div>
-                        <b>{p.full_name || "-"}</b>
-                      </div>
+                      <div><b>{p.full_name || "-"}</b></div>
                       <div>{p.email}</div>
                       <div>{p.is_admin ? "Admin" : "User"}</div>
                     </div>
@@ -586,10 +585,8 @@ export default function App() {
                     }}
                   >
                     <div>
-                      <div>
-                        <b>{getUserLabel(uw.user_id)}</b>
-                      </div>
-                      <div>{getWorkplaceLabel(uw.workplace_id)}</div>
+                      <div><b>{getUserEmail(uw.user_id)}</b></div>
+                      <div>{getWorkplaceName(uw.workplace_id)}</div>
                     </div>
 
                     <button onClick={() => removeAccess(uw.id)}>Șterge</button>
@@ -604,10 +601,7 @@ export default function App() {
             {workplaces.map((w) => (
               <div
                 key={w.id}
-                style={{
-                  borderBottom: "1px solid #eee",
-                  padding: "8px 0",
-                }}
+                style={{ borderBottom: "1px solid #eee", padding: "8px 0" }}
               >
                 {w.name}
               </div>
